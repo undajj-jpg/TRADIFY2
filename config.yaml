@@ -1,0 +1,80 @@
+# ---------------------------------------------------------------------------
+# TRADIFY2 - BTC micro-scalping bot (MEXC spot, maker-only entries/TPs)
+#
+# Everything in this file is a TUNABLE. The hard risk controls (max 1 open
+# position, kill switch, no martingale, daily-loss shutdown, cooldown after
+# consecutive stops) live in tradify/risk.py and are NOT overridable from here
+# beyond the clamped values noted below.
+# ---------------------------------------------------------------------------
+
+exchange:
+  id: mexc                  # ccxt exchange id. Spot only.
+  symbol: BTC/USDT
+  # Credentials are read from env, never from this file:
+  #   MEXC_API_KEY / MEXC_API_SECRET
+  # Optional overrides (auto-detected from the market if left null):
+  tick_size: null           # e.g. 0.01 for BTC/USDT on MEXC
+  # Expected fee rates. Startup ABORTS if the real maker fee > 0.
+  expected_taker_fee: 0.0005
+  use_websocket: true       # ccxt.pro websockets; falls back to REST polling
+  rest_poll_interval_s: 0.25
+
+sizing:
+  # Notional per trade. The $ target is converted to a price distance using
+  # qty = position_notional_usd / price, so this knob directly sets how many
+  # ticks the market has to move for a winner.
+  position_notional_usd: 2500.0
+  min_target_ticks: 2       # refuse to quote if target distance < this many ticks
+
+strategy:
+  vwap_window_s: 45.0       # rolling VWAP used as fair value
+  entry_offset_ticks: 2     # post-only buy this many ticks below fair value
+  requote_threshold_ticks: 1.0  # cancel/replace when fair value moves more than this
+  target_usd: 0.75          # gross $ target per trade (maker TP => net == gross)
+  stop_multiple: 1.5        # stop distance = stop_multiple * target distance
+  breakeven_trigger_frac: 0.5   # move stop to breakeven at >= 50% of target
+  # A stop filled at the literal entry price is NOT free: the exit is a taker
+  # order, so a "breakeven" scratch costs taker_fee * notional (~$1.25 at
+  # $2500 notional). With this true, the breakeven stop is placed far enough
+  # above entry to cover that fee — BUT the fee in price terms is ~5.5bps
+  # while the default target is only 3bps, so the fee-covering price usually
+  # sits above the TP and the bot falls back to the literal entry price
+  # anyway. Only enable if target_usd is large relative to notional.
+  breakeven_covers_fees: false
+  entry_order_ttl_s: 30.0   # cancel an unfilled entry quote after this long
+  max_spread_ticks: 3       # pause quoting while spread is wider than this
+
+volatility:
+  # 1-minute realized volatility of the mid price, expressed in basis points
+  # (stdev of log returns over the sampling grid, scaled to a 1-minute horizon).
+  sample_interval_s: 1.0
+  window_s: 60.0
+  min_bps: 4.0              # below this, targets never get hit
+  max_bps: 25.0             # above this, stops get blown through
+  # Outside the band: cancel all quotes and flatten.
+
+paper:
+  # Paper fills are simulated against the LIVE order book. A resting limit
+  # order only fills when the market trades THROUGH it, never on a touch.
+  enabled: true
+  starting_equity_usd: 10000.0
+  taker_slippage_ticks: 1   # slippage assumed on the taker stop-loss exit
+  require_trade_through: true
+
+risk:
+  # These are read once at startup and then frozen. They are additionally
+  # clamped by hard-coded ceilings in tradify/risk.py.
+  max_daily_loss_usd: 25.0        # hard ceiling: 250.0
+  consecutive_stops_pause: 3      # hard ceiling: 5
+  cooldown_minutes: 15            # hard floor: 15
+
+storage:
+  db_path: data/tradify.db
+  log_dir: logs
+
+runtime:
+  loop_interval_s: 0.1
+  # Persistent API failures tolerated before the bot cancels everything, logs
+  # and halts.
+  max_consecutive_api_errors: 5
+  max_order_requests_per_second: 20
