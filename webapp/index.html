@@ -211,6 +211,9 @@ a{color:var(--cy-dim)}
         <div class="stat"><div class="lbl">REALIZED VOL · 1 MIN</div>
           <div class="val" id="vol">——</div>
           <div class="sub2">basis points</div></div>
+        <div class="stat"><div class="lbl">SIGNAL</div>
+          <div class="val" id="sig">——</div>
+          <div class="sub2" id="sigsub">initializing…</div></div>
       </div>
     </section>
 
@@ -233,6 +236,7 @@ a{color:var(--cy-dim)}
         <div class="legend">
           <span><span class="k" style="background:#67e8f9"></span>PRICE</span>
           <span><span class="k" style="background:#d97706"></span>VWAP 45s</span>
+          <span style="color:#9db8c4">▲ BUY&nbsp;&nbsp;▼ EXIT</span>
         </div>
         <canvas id="chart"></canvas>
         <div id="tip"></div>
@@ -319,6 +323,7 @@ a{color:var(--cy-dim)}
     Market data is a live public feed (<b id="feedsrc">connecting…</b>); the strategy engine on this page is an
     <b>in-browser paper simulation</b> with simulated maker fills (limit fills only when price trades through the level),
     a 0% maker / 0.05% taker fee model and $2,500 notional — it places no orders and touches no funds.
+    BUY/EXIT markers and the SIGNAL readout show the sim's own executions and stance — not trading advice.
     Sim results are <b>persistent</b>: every closed sim trade is stored in the database and lifetime totals
     are restored when you come back — leaving the page only pauses trading (a browser can only trade while a
     tab is open; run the Python bot for true 24/7 collection). When the Python bot has synced trades, the
@@ -343,7 +348,7 @@ const nowT = () => new Date().toISOString().substr(11,8);
 
 /* ============================ boot sequence ================================ */
 const BOOT = [
-  "TRADIFY MK-II COMMAND DECK v2.3",
+  "TRADIFY MK-II COMMAND DECK v2.4",
   "> memory integrity ................ <ok>OK</ok>",
   "> render pipeline ................. <ok>OK</ok>",
   "> strategy core: mean-reversion ... <ok>LOADED</ok>",
@@ -352,6 +357,7 @@ const BOOT = [
   "> bot database link ............... <ok>ARMED</ok>",
   "> lifetime trade history .......... <ok>PERSISTENT</ok>",
   "> tradingview overlay ............. <ok>LINKED</ok>",
+  "> signal engine ................... <ok>ONLINE</ok>",
   "> establishing market uplink ......",
   "ALL SYSTEMS NOMINAL. <dim>Good hunting.</dim>",
 ];
@@ -388,6 +394,7 @@ const M = {
   mids:[],             // 1s samples for realized vol
   series:[],           // {t, p} chart price
   vwapSeries:[],       // {t, p}
+  signals:[],          // {t, p, type:'buy'|'sell', outcome} sim executions
   lastMsg:0, source:"—",
 };
 function pushTrade(p, v, t){
@@ -418,7 +425,25 @@ setInterval(()=>{ // 1s vol sampler + series upkeep
   const fv=vwap(); if(fv) M.vwapSeries.push({t,p:fv});
   while(M.series.length && M.series[0].t<t-CFG.chartWindow) M.series.shift();
   while(M.vwapSeries.length && M.vwapSeries[0].t<t-CFG.chartWindow) M.vwapSeries.shift();
+  while(M.signals.length && M.signals[0].t<t-CFG.chartWindow) M.signals.shift();
 },1000);
+
+/* Pre-seed the vol estimator with the last 60s of 1-second klines so the
+   VOL filter doesn't re-warm for ~30s on every page load. Falls back to
+   the normal warm-up if the REST call fails (e.g. region-blocked). */
+(async function seedVol(){
+  try{
+    const r = await fetch("https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1s&limit=60");
+    if(!r.ok) return;
+    const k = await r.json();
+    if(!Array.isArray(k) || k.length < 30) return;
+    if(M.mids.length >= 30) return;               // live sampler already warm
+    const seeded = k.map(x=>({t:+x[0], p:+x[4]}));
+    if(Date.now() - seeded[seeded.length-1].t > 15000) return;  // stale data
+    M.mids = seeded.concat(M.mids.filter(m=>m.t > seeded[seeded.length-1].t));
+    slog(`vol estimator pre-seeded with ${seeded.length}s of 1s klines — filters live immediately`,"ok");
+  }catch(e){}
+})();
 
 /* ============================ data uplink ================================== */
 let ws=null, wsTimer=null, pollTimer=null, attempt=0;
@@ -525,6 +550,7 @@ const Sim = {
       this.tpPx=Math.ceil((this.entryPx+this.targetDist)/CFG.tick)*CFG.tick;
       this.stopPx=Math.floor((this.entryPx-CFG.stopMult*this.targetDist)/CFG.tick)*CFG.tick;
       this.beAmended=false; this.setState("MANAGING");
+      M.signals.push({t:Date.now(), p:this.entryPx, type:"buy"});
       $("working").textContent=`TP ${fmtP(this.tpPx)} / STOP ${fmtP(this.stopPx)}`;
       $("pos").textContent=`LONG ${this.qty.toFixed(5)} @ ${fmtP(this.entryPx)}`;
       tlog(`FILLED ${this.qty.toFixed(5)} @ ${fmtP(this.entryPx)} → TP ${fmtP(this.tpPx)} · STOP ${fmtP(this.stopPx)}`,"ok");
@@ -541,6 +567,7 @@ const Sim = {
     const gross=(exitPx-this.entryPx)*this.qty; const net=gross-fee;
     this.n++; this.pnl+=net; this.fees+=fee; if(net>0)this.wins++;
     this.outcomes[outcome]++;
+    M.signals.push({t:Date.now(), p:exitPx, type:"sell", outcome:outcome});
     persistSim(); pushDeckTrade(this.entryPx, exitPx, this.qty, fee, outcome, net);
     tlog(msg+` · net ${fmt$(net)}`, net>=0?"ok":"er");
     this.setState("CLOSED"); this.reset();
@@ -716,6 +743,23 @@ setInterval(()=>{
   $("volband").style.left=(100*CFG.volLo/40)+"%";
   $("volband").style.width=(100*(CFG.volHi-CFG.volLo)/40)+"%";
   if(v!=null) $("volpin").style.left=Math.min(99,100*v/40)+"%";
+
+  // live SIGNAL readout — the sim's actual stance, same rules as the bot
+  const sigEl=$("sig"), sigSub=$("sigsub");
+  const setSig=(txt,color,sub)=>{sigEl.textContent=txt;sigEl.style.color=color;
+    sigEl.style.textShadow=`0 0 14px ${color}55`;sigSub.textContent=sub;};
+  if(Sim.state==="MANAGING")
+    setSig("HOLD","#fbbf24",`long → TP ${fmtP(Sim.tpPx)} · stop ${fmtP(Sim.stopPx)}`);
+  else if(Sim.state==="ORDER_PLACED")
+    setSig("BUY BID","#67e8f9",`post-only working @ ${fmtP(Sim.orderPx)}`);
+  else if(v==null)
+    setSig("WARMING","#5c7684","vol estimator needs a few more samples");
+  else if(!q)
+    setSig("STANDBY","#5c7684","filters not passing — no edge, no quote");
+  else if(fv&&M.last&&M.last<=fv-CFG.offsetTicks*CFG.tick)
+    setSig("BUY ZONE","#34d399",`price ≤ VWAP − ${CFG.offsetTicks} ticks`);
+  else
+    setSig("SCANNING","#9db8c4","waiting for a dip below fair value");
 },500);
 
 /* ============================ price chart ================================== */
@@ -772,6 +816,23 @@ function drawChart(){
     const y=Y(Sim.orderPx);ctx.setLineDash([2,4]);ctx.strokeStyle="#67e8f9";
     ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(W-padR,y);ctx.stroke();ctx.setLineDash([]);
     ctx.fillStyle="#67e8f9";ctx.fillText("BID",padL+4,y-4);
+  }
+  // buy/sell signal markers (sim executions)
+  for(const s of M.signals){
+    if(s.t<t0) continue;
+    const sx=X(s.t), sy=Y(s.p);
+    ctx.beginPath();
+    if(s.type==="buy"){
+      ctx.fillStyle="#34d399";
+      ctx.moveTo(sx,sy+6);ctx.lineTo(sx-5,sy+15);ctx.lineTo(sx+5,sy+15);
+      ctx.closePath();ctx.fill();
+      ctx.fillText("BUY",sx+7,sy+15);
+    } else {
+      ctx.fillStyle=s.outcome==="tp"?"#34d399":(s.outcome==="sl"?"#f87171":"#fbbf24");
+      ctx.moveTo(sx,sy-6);ctx.lineTo(sx-5,sy-15);ctx.lineTo(sx+5,sy-15);
+      ctx.closePath();ctx.fill();
+      ctx.fillText((s.outcome||"exit").toUpperCase(),sx+7,sy-9);
+    }
   }
   // last-price marker + direct label
   const lastPt=S[S.length-1];
