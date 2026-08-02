@@ -285,9 +285,11 @@ a{color:var(--cy-dim)}
     Market data is a live public feed (<b id="feedsrc">connecting…</b>); the strategy engine on this page is an
     <b>in-browser paper simulation</b> with simulated maker fills (limit fills only when price trades through the level),
     a 0% maker / 0.05% taker fee model and $2,500 notional — it places no orders and touches no funds.
-    When the Python bot has synced closed trades to its database, the SESSION ANALYTICS panel switches to those
-    real paper-trading results automatically (<b>?mode=paper|live|replay</b> selects the dataset).
-    Numbers reset on reload. This page is a visualization, not investment advice.
+    Sim results are <b>persistent</b>: every closed sim trade is stored in the database and lifetime totals
+    are restored when you come back — leaving the page only pauses trading (a browser can only trade while a
+    tab is open; run the Python bot for true 24/7 collection). When the Python bot has synced trades, the
+    SESSION ANALYTICS panel switches to those instead (<b>?mode=paper|live|replay</b> selects the dataset).
+    This page is a visualization, not investment advice.
   </footer>
 </div>
 
@@ -307,13 +309,14 @@ const nowT = () => new Date().toISOString().substr(11,8);
 
 /* ============================ boot sequence ================================ */
 const BOOT = [
-  "TRADIFY MK-II COMMAND DECK v2.1",
+  "TRADIFY MK-II COMMAND DECK v2.2",
   "> memory integrity ................ <ok>OK</ok>",
   "> render pipeline ................. <ok>OK</ok>",
   "> strategy core: mean-reversion ... <ok>LOADED</ok>",
   "> risk module: HARD LIMITS ........ <ok>ENGAGED</ok>",
   "> fee model: maker 0.00% / taker 0.05%",
   "> bot database link ............... <ok>ARMED</ok>",
+  "> lifetime trade history .......... <ok>PERSISTENT</ok>",
   "> establishing market uplink ......",
   "ALL SYSTEMS NOMINAL. <dim>Good hunting.</dim>",
 ];
@@ -503,6 +506,7 @@ const Sim = {
     const gross=(exitPx-this.entryPx)*this.qty; const net=gross-fee;
     this.n++; this.pnl+=net; this.fees+=fee; if(net>0)this.wins++;
     this.outcomes[outcome]++;
+    persistSim(); pushDeckTrade(this.entryPx, exitPx, this.qty, fee, outcome, net);
     tlog(msg+` · net ${fmt$(net)}`, net>=0?"ok":"er");
     this.setState("CLOSED"); this.reset();
     setTimeout(()=>this.setState("IDLE"),700);
@@ -516,6 +520,7 @@ setInterval(()=>Sim.tick(),250);
 
 function renderAnalytics(){
   if(DB.active) return; // real bot data owns the analytics panel
+  if(Sim.n) $("antag").textContent=`BROWSER SIM · LIFETIME · ${Sim.n} SIMULATED TRADES`;
   $("a_n").textContent=Sim.n;
   const p=$("a_pnl"); p.textContent=fmt$(Sim.pnl); p.className="val "+(Sim.pnl>=0?"up":"dn");
   $("a_exp").textContent=Sim.n?fmt$(Sim.pnl/Sim.n)+"/t":"—";
@@ -547,7 +552,7 @@ async function pollBotDb(){
     if(!r.ok) throw new Error("http "+r.status);
     const rows = await r.json();
     if(!rows.length){
-      if(DB.active){ DB.active=false; $("antag").textContent="SIMULATED FILLS — NOT REAL MONEY"; }
+      if(DB.active){ DB.active=false; renderAnalytics(); }
       return;
     }
     DB.active = true;
@@ -573,6 +578,63 @@ async function pollBotDb(){
   }
 }
 pollBotDb(); setInterval(pollBotDb, 10000);
+
+/* ============================ sim persistence ============================== */
+/* Lifetime sim stats survive leaving the page: tallies live in localStorage
+   (restored on load) and every closed sim trade is appended to the
+   tradify_deck_trades table (kept separate from the real bot's log). */
+const PERSIST_KEY = "tradify_sim_v1";
+let CLIENT_ID = localStorage.getItem("tradify_client_id");
+if(!CLIENT_ID){
+  CLIENT_ID = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2)+Date.now());
+  localStorage.setItem("tradify_client_id", CLIENT_ID);
+}
+function persistSim(){
+  try{ localStorage.setItem(PERSIST_KEY, JSON.stringify(
+    {n:Sim.n, pnl:Sim.pnl, fees:Sim.fees, wins:Sim.wins, outcomes:Sim.outcomes})); }catch(e){}
+}
+function pushDeckTrade(entryPx, exitPx, qty, fee, outcome, net){
+  fetch(`${DB.url}/rest/v1/tradify_deck_trades`,{method:"POST",
+    headers:{apikey:DB.key, Authorization:`Bearer ${DB.key}`,
+             "Content-Type":"application/json", Prefer:"return=minimal"},
+    body:JSON.stringify({client_id:CLIENT_ID, closed_ts:Date.now()/1000,
+      entry_price:entryPx, exit_price:exitPx, qty:qty, outcome:outcome,
+      net_pnl:net, fees_paid:fee})
+  }).catch(()=>{});
+}
+// 1) Instant, synchronous restore from this browser — never blocked by network.
+(function restoreLocal(){
+  try{
+    const saved = JSON.parse(localStorage.getItem(PERSIST_KEY)||"null");
+    if(saved && saved.n){
+      Sim.n=saved.n; Sim.pnl=saved.pnl||0; Sim.fees=saved.fees||0; Sim.wins=saved.wins||0;
+      Object.assign(Sim.outcomes, saved.outcomes||{});
+      slog(`restored ${Sim.n} lifetime sim trades from this browser`,"ok");
+      renderAnalytics();
+    }
+  }catch(e){}
+})();
+// 2) Then let the server history override when it arrives (survives cleared
+//    browser data; authoritative row-level record of every sim trade).
+(async function restoreFromDb(){
+  try{
+    const r = await fetch(`${DB.url}/rest/v1/tradify_deck_trades`+
+      `?select=net_pnl,fees_paid,outcome&client_id=eq.${CLIENT_ID}&order=closed_ts.desc&limit=10000`,
+      {headers:{apikey:DB.key, Authorization:`Bearer ${DB.key}`}});
+    if(!r.ok) return;
+    const rows = await r.json();
+    if(!rows.length) return;
+    Sim.n=rows.length;
+    Sim.pnl=rows.reduce((a,x)=>a+x.net_pnl,0);
+    Sim.fees=rows.reduce((a,x)=>a+x.fees_paid,0);
+    Sim.wins=rows.filter(x=>x.net_pnl>0).length;
+    Sim.outcomes={tp:0,sl:0,scratch:0,breakeven:0};
+    for(const x of rows) if(Sim.outcomes[x.outcome]!=null) Sim.outcomes[x.outcome]++;
+    persistSim();
+    slog(`lifetime history synced: ${rows.length} sim trades in database`,"ok");
+    renderAnalytics();
+  }catch(e){}
+})();
 
 /* ============================ HUD refresh ================================== */
 setInterval(()=>{
