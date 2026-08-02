@@ -153,6 +153,12 @@ h1 .thin{font-weight:500;color:var(--cy);letter-spacing:.2em}
 .log div{border-left:2px solid rgba(103,232,249,.12);padding-left:9px;margin-bottom:1px}
 /* radar */
 #radar{width:100%;max-width:190px;aspect-ratio:1;display:block;margin:0 auto}
+/* tradingview */
+.tvwrap{height:540px;position:relative}
+.tradingview-widget-container{height:100%}
+.tradingview-widget-copyright{font-family:var(--mono);font-size:10px;padding-top:4px;text-align:right}
+.tradingview-widget-copyright a{color:var(--ink3);text-decoration:none}
+.tradingview-widget-copyright a:hover{color:var(--cy-dim)}
 footer{margin-top:20px;padding-top:12px;border-top:1px solid var(--line);
   font-family:var(--mono);font-size:10.5px;color:var(--ink3);line-height:1.8}
 footer b{color:var(--ink2);font-weight:400}
@@ -248,6 +254,34 @@ a{color:var(--cy-dim)}
       <div class="frow"><span class="fname">POSITION</span><span class="fval" id="pos">FLAT</span></div>
     </section>
 
+    <!-- tradingview -->
+    <section class="panel s12">
+      <div class="ptitle">TRADINGVIEW TACTICAL CHART <span class="tag">MEXC · BTC/USDT · 1m</span></div>
+      <div class="tvwrap">
+        <div class="tradingview-widget-container">
+          <div class="tradingview-widget-container__widget" style="height:calc(100% - 22px);width:100%"></div>
+          <div class="tradingview-widget-copyright"><a href="https://www.tradingview.com/" rel="noopener nofollow" target="_blank"><span>Chart by TradingView</span></a></div>
+          <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
+          {
+            "autosize": true,
+            "symbol": "MEXC:BTCUSDT",
+            "interval": "1",
+            "timezone": "Etc/UTC",
+            "theme": "dark",
+            "style": "1",
+            "locale": "en",
+            "backgroundColor": "rgba(6, 10, 16, 1)",
+            "gridColor": "rgba(103, 232, 249, 0.06)",
+            "allow_symbol_change": true,
+            "hide_top_toolbar": false,
+            "studies": ["STD;VWAP"],
+            "support_host": "https://www.tradingview.com"
+          }
+          </script>
+        </div>
+      </div>
+    </section>
+
     <!-- sim analytics -->
     <section class="panel s6">
       <div class="ptitle">SESSION ANALYTICS <span class="tag sim" id="antag">SIMULATED FILLS — NOT REAL MONEY</span></div>
@@ -309,7 +343,7 @@ const nowT = () => new Date().toISOString().substr(11,8);
 
 /* ============================ boot sequence ================================ */
 const BOOT = [
-  "TRADIFY MK-II COMMAND DECK v2.2",
+  "TRADIFY MK-II COMMAND DECK v2.3",
   "> memory integrity ................ <ok>OK</ok>",
   "> render pipeline ................. <ok>OK</ok>",
   "> strategy core: mean-reversion ... <ok>LOADED</ok>",
@@ -317,6 +351,7 @@ const BOOT = [
   "> fee model: maker 0.00% / taker 0.05%",
   "> bot database link ............... <ok>ARMED</ok>",
   "> lifetime trade history .......... <ok>PERSISTENT</ok>",
+  "> tradingview overlay ............. <ok>LINKED</ok>",
   "> establishing market uplink ......",
   "ALL SYSTEMS NOMINAL. <dim>Good hunting.</dim>",
 ];
