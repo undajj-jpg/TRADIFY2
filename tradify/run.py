@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import logging.handlers
 import os
 import sys
 from pathlib import Path
@@ -31,7 +32,10 @@ def setup_logging(log_dir: str, verbose: bool) -> None:
     fmt = "%(asctime)s %(levelname)-8s %(name)s: %(message)s"
     handlers: list[logging.Handler] = [
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler(Path(log_dir) / "tradify.log"),
+        # Rotate at 10 MB, keep 5 files — a HFT loop can log a lot.
+        logging.handlers.RotatingFileHandler(
+            Path(log_dir) / "tradify.log", maxBytes=10 * 1024 * 1024, backupCount=5
+        ),
     ]
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,

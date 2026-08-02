@@ -92,6 +92,49 @@ class RiskManager:
         """Constant notional. No martingale: never depends on PnL history."""
         return self._notional
 
+    # -- startup rehydration -------------------------------------------------
+
+    def seed_daily_state(self, day: str, realized_pnl: float, recent_outcomes: Optional[list] = None) -> None:
+        """Restore today's realized PnL and stop-streak from the trade log.
+
+        Without this, a crash + restart would silently reset the daily loss
+        counter — a bot at -$24 of a -$25 limit could lose another full limit.
+        Raises DailyLossShutdown immediately if the day's PnL already breaches.
+        """
+        self._day = day
+        self.daily_pnl = float(realized_pnl)
+        streak = 0
+        for outcome in recent_outcomes or []:  # most-recent-first
+            if outcome == "sl":
+                streak += 1
+            else:
+                break
+        self.consecutive_stops = streak
+        if streak >= self.limits.consecutive_stops_pause:
+            # Conservative: we don't know when the last stop hit, so serve a
+            # full cooldown from now.
+            self.cooldown_until = time.time() + self.limits.cooldown_s
+            log.warning("rehydrated %d-stop streak — cooling down %.0f min", streak, self.limits.cooldown_s / 60)
+        if self.daily_pnl:
+            log.info("rehydrated daily PnL for %s: %+.2f USD (stop streak %d)", day, self.daily_pnl, streak)
+        if self.daily_pnl <= -self.limits.max_daily_loss_usd:
+            self._trip_daily_halt(day)
+
+    def _trip_daily_halt(self, day: str) -> None:
+        self.halted = True
+        self._halt_path.write_text(
+            f"Daily loss limit breached: {self.daily_pnl:.2f} USD on {day}.\n"
+            "Delete this file to allow the bot to start again.\n"
+        )
+        log.critical(
+            "DAILY LOSS LIMIT BREACHED (%.2f <= -%.2f) — full shutdown. "
+            "Restart requires deleting %s",
+            self.daily_pnl,
+            self.limits.max_daily_loss_usd,
+            self._halt_path,
+        )
+        raise DailyLossShutdown(f"daily pnl {self.daily_pnl:.2f} USD")
+
     # -- gating ------------------------------------------------------------
 
     def halt_sentinel_present(self) -> bool:
@@ -138,16 +181,4 @@ class RiskManager:
             self.consecutive_stops = 0
 
         if self.daily_pnl <= -self.limits.max_daily_loss_usd:
-            self.halted = True
-            self._halt_path.write_text(
-                f"Daily loss limit breached: {self.daily_pnl:.2f} USD on {day}.\n"
-                "Delete this file to allow the bot to start again.\n"
-            )
-            log.critical(
-                "DAILY LOSS LIMIT BREACHED (%.2f <= -%.2f) — full shutdown. "
-                "Restart requires deleting %s",
-                self.daily_pnl,
-                self.limits.max_daily_loss_usd,
-                self._halt_path,
-            )
-            raise DailyLossShutdown(f"daily pnl {self.daily_pnl:.2f} USD")
+            self._trip_daily_halt(day)

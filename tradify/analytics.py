@@ -156,6 +156,48 @@ def cumulative_pnl_curve(db_path: str | Path, day: Optional[str] = None, mode: O
     return curve
 
 
+SPREAD_BUCKETS = [(0.0, 1.0), (1.0, 2.0), (2.0, 3.0), (3.0, float("inf"))]
+VOL_BUCKETS = [(0.0, 4.0), (4.0, 10.0), (10.0, 17.0), (17.0, 25.0), (25.0, float("inf"))]
+
+
+def expectancy_by_conditions(db_path: str | Path, mode: Optional[str] = None) -> List[dict]:
+    """Net expectancy bucketed by conditions at entry (spread, vol).
+
+    Answers *which* market states are profitable, not just whether the
+    aggregate is. Rows with fewer than 20 trades are still returned but
+    should be read as noise.
+    """
+    conn = _connect(db_path)
+    try:
+        q = "SELECT spread_at_entry_ticks, vol_at_entry_bps, net_pnl FROM trades"
+        params: List = []
+        if mode:
+            q += " WHERE mode = ?"
+            params.append(mode)
+        rows = list(conn.execute(q, params))
+    finally:
+        conn.close()
+
+    out: List[dict] = []
+    for dim, buckets, key in (
+        ("spread_ticks", SPREAD_BUCKETS, "spread_at_entry_ticks"),
+        ("vol_bps", VOL_BUCKETS, "vol_at_entry_bps"),
+    ):
+        for lo, hi in buckets:
+            pnls = [r["net_pnl"] for r in rows if lo <= r[key] < hi]
+            if not pnls:
+                continue
+            label = f"[{lo:g}, {'∞' if hi == float('inf') else f'{hi:g}'})"
+            out.append({
+                "dimension": dim,
+                "bucket": label,
+                "n": len(pnls),
+                "expectancy_usd": sum(pnls) / len(pnls),
+                "total_net_pnl": sum(pnls),
+            })
+    return out
+
+
 def _sparkline(values: List[float], width: int = 60) -> str:
     if not values:
         return "(empty)"
@@ -201,6 +243,19 @@ def format_report(db_path: str | Path, day: Optional[str] = None, last_n: int = 
         lines.append(f"Cumulative PnL curve:   {_sparkline(curve)}")
         if curve:
             lines.append(f"                        start 0.00 -> end {curve[-1]:+.2f} USD")
+    buckets = expectancy_by_conditions(db_path, mode)
+    if buckets:
+        lines.append("-" * 72)
+        lines.append("Expectancy by conditions at entry (all trades, <20 n = noise):")
+        for dim in ("spread_ticks", "vol_bps"):
+            rows = [b for b in buckets if b["dimension"] == dim]
+            if rows:
+                lines.append(f"  {dim}:")
+                for b in rows:
+                    lines.append(
+                        f"    {b['bucket']:<12} n={b['n']:<6} "
+                        f"exp {b['expectancy_usd']:+.4f} USD/t   total {b['total_net_pnl']:+.2f}"
+                    )
     lines.append("-" * 72)
     lines.append("THE question — is net expectancy positive over the last "
                  f"{last_n}+ trades?")

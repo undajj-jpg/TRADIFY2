@@ -1,0 +1,12 @@
+.git/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+data/
+logs/
+tests/
+webapp/
+.pytest_cache/
+.HALT_*
+*.md

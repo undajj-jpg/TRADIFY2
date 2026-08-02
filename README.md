@@ -166,6 +166,83 @@ If a previous session hit the daily loss limit, a `.HALT_DAILY_LOSS`
 sentinel file exists and the bot refuses to start (paper or live) until you
 delete it by hand. That friction is intentional.
 
+Additional startup protections (all automatic):
+
+- **Daily limits survive restarts.** On startup the bot reloads today's
+  realized PnL and stop-out streak from the trade DB, so a crash + restart
+  cannot reset the daily loss counter or skip a cooldown.
+- **Live reconciliation.** In live mode the bot cancels any stray open
+  orders on the symbol and refuses to start if the free BTC balance looks
+  like an orphaned position (override with `TRADIFY_IGNORE_BASE_BALANCE=YES`
+  only if you intentionally hold BTC in the same account).
+- **Exchange minimums.** Lot size, min amount and min notional from the
+  live market metadata are enforced before every quote.
+
+## Docker (recommended for soak runs)
+
+The expectancy question needs 1,000+ trades, i.e. days of paper runtime.
+
+```bash
+docker compose up -d --build     # paper mode, restart unless-stopped
+docker compose logs -f bot
+docker compose exec bot python -m tradify.report
+```
+
+`data/`, `logs/` and `config.yaml` are mounted from the host, so the trade
+DB outlives the container. Live mode is exactly as gated inside Docker as
+outside it.
+
+## Alerts (optional)
+
+Set any of these env vars (host or `.env` next to `docker-compose.yml`):
+
+```
+TRADIFY_TELEGRAM_TOKEN + TRADIFY_TELEGRAM_CHAT_ID   # Telegram bot
+TRADIFY_DISCORD_WEBHOOK                              # Discord webhook
+```
+
+You get a 🛑 message the moment the bot halts (kill switch, daily loss,
+persistent API errors) and a 📊 summary at each UTC day rollover. Alerts are
+fire-and-forget: an unreachable webhook can never stall the trading loop.
+
+## Hosted dashboard (optional)
+
+A JARVIS-style command deck is deployed at
+**https://tradify-jarvis-deck.vercel.app** (source in `webapp/`). It always
+shows a live BTC feed plus an in-browser paper sim; to make it show *this
+bot's real results*, set:
+
+```
+SUPABASE_URL=https://<your-project>.supabase.co
+SUPABASE_SERVICE_KEY=<service_role key>     # bot-side only, never in the page
+```
+
+The bot then mirrors every closed trade into the `tradify_trades` table
+(local SQLite stays the source of truth), and the deck's SESSION ANALYTICS
+panel switches from the sim to the real trade log automatically
+(`?mode=paper|live|replay` picks the dataset). The page itself holds only
+the public read-only key; row-level security blocks all writes.
+
+## Record & replay (fast parameter iteration)
+
+Instead of burning days of wall-clock per config change, record the feed
+once and replay it against as many parameter sets as you like:
+
+```bash
+# record a tape (Ctrl-C or --duration to stop)
+python -m tradify.record --out data/tape-$(date +%Y%m%d).jsonl.gz --duration 14400
+
+# replay it through the strategy at full speed (event-time driven,
+# deterministic, results land in data/replay.db under mode="replay")
+python -m tradify.replay --tape data/tape-20260802.jsonl.gz
+python -m tradify.replay --tape data/tape-20260802.jsonl.gz --config experiments/wider-stop.yaml
+```
+
+The replay prints the standard analytics report at the end, including the
+**expectancy-by-conditions** table (spread and vol buckets at entry) — that
+table is how you find out *which* market states are worth quoting, not just
+whether the aggregate is positive.
+
 ## Configuration
 
 All tunables live in [`config.yaml`](config.yaml) — offsets, target, stop
@@ -201,6 +278,11 @@ tradify/
   run.py         # entrypoint (paper default, gated live)
   preflight.py   # environment/conditions check
   report.py      # analytics CLI
+  record.py      # feed recorder -> JSONL tape
+  replay.py      # deterministic tape replay through the strategy
+  alerts.py      # Telegram/Discord halt + daily-summary alerts
+  supasync.py    # optional Supabase mirror for the hosted dashboard
+webapp/          # JARVIS-style command deck (deployed on Vercel)
 tests/           # pytest suite (fill simulation, state machine, risk, analytics)
 ```
 

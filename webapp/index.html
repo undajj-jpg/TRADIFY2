@@ -250,7 +250,7 @@ a{color:var(--cy-dim)}
 
     <!-- sim analytics -->
     <section class="panel s6">
-      <div class="ptitle">SESSION ANALYTICS <span class="tag sim">SIMULATED FILLS — NOT REAL MONEY</span></div>
+      <div class="ptitle">SESSION ANALYTICS <span class="tag sim" id="antag">SIMULATED FILLS — NOT REAL MONEY</span></div>
       <div class="simgrid">
         <div class="mini"><div class="lbl">TRADES</div><div class="val" id="a_n">0</div></div>
         <div class="mini"><div class="lbl">NET PNL</div><div class="val" id="a_pnl">$0.00</div></div>
@@ -285,6 +285,8 @@ a{color:var(--cy-dim)}
     Market data is a live public feed (<b id="feedsrc">connecting…</b>); the strategy engine on this page is an
     <b>in-browser paper simulation</b> with simulated maker fills (limit fills only when price trades through the level),
     a 0% maker / 0.05% taker fee model and $2,500 notional — it places no orders and touches no funds.
+    When the Python bot has synced closed trades to its database, the SESSION ANALYTICS panel switches to those
+    real paper-trading results automatically (<b>?mode=paper|live|replay</b> selects the dataset).
     Numbers reset on reload. This page is a visualization, not investment advice.
   </footer>
 </div>
@@ -305,12 +307,13 @@ const nowT = () => new Date().toISOString().substr(11,8);
 
 /* ============================ boot sequence ================================ */
 const BOOT = [
-  "TRADIFY MK-II COMMAND DECK v2.0",
+  "TRADIFY MK-II COMMAND DECK v2.1",
   "> memory integrity ................ <ok>OK</ok>",
   "> render pipeline ................. <ok>OK</ok>",
   "> strategy core: mean-reversion ... <ok>LOADED</ok>",
   "> risk module: HARD LIMITS ........ <ok>ENGAGED</ok>",
   "> fee model: maker 0.00% / taker 0.05%",
+  "> bot database link ............... <ok>ARMED</ok>",
   "> establishing market uplink ......",
   "ALL SYSTEMS NOMINAL. <dim>Good hunting.</dim>",
 ];
@@ -512,6 +515,7 @@ const Sim = {
 setInterval(()=>Sim.tick(),250);
 
 function renderAnalytics(){
+  if(DB.active) return; // real bot data owns the analytics panel
   $("a_n").textContent=Sim.n;
   const p=$("a_pnl"); p.textContent=fmt$(Sim.pnl); p.className="val "+(Sim.pnl>=0?"up":"dn");
   $("a_exp").textContent=Sim.n?fmt$(Sim.pnl/Sim.n)+"/t":"—";
@@ -524,6 +528,51 @@ function renderAnalytics(){
                         seg(o.scratch,"#8b5cf6","SCR")+seg(o.breakeven,"#d97706","BE");
   }
 }
+
+/* ============================ bot database (Supabase) ====================== */
+/* The Python bot mirrors every closed trade into Supabase (tradify_trades).
+   When rows exist, the SESSION ANALYTICS panel switches from the in-browser
+   sim to the real bot's paper-trading results (read-only anon key + RLS). */
+const DB = {
+  url: "https://ettuwtdkdurysvcpbygg.supabase.co",
+  key: "sb_publishable_V62Tlx-3nZFZ9sLSo3I5aQ_N4Cym7gg",
+  mode: new URLSearchParams(location.search).get("mode") || "paper",
+  active: false, announced: false,
+};
+async function pollBotDb(){
+  try{
+    const r = await fetch(`${DB.url}/rest/v1/tradify_trades`+
+      `?select=net_pnl,fees_paid,outcome&mode=eq.${DB.mode}&order=closed_ts.desc&limit=1000`,
+      {headers:{apikey:DB.key, Authorization:`Bearer ${DB.key}`}});
+    if(!r.ok) throw new Error("http "+r.status);
+    const rows = await r.json();
+    if(!rows.length){
+      if(DB.active){ DB.active=false; $("antag").textContent="SIMULATED FILLS — NOT REAL MONEY"; }
+      return;
+    }
+    DB.active = true;
+    if(!DB.announced){ DB.announced=true;
+      slog(`analytics source → bot database (${rows.length} ${DB.mode} trades from Supabase)`,"ok"); }
+    $("antag").textContent = `BOT DATABASE · ${DB.mode.toUpperCase()} · LAST ${rows.length} TRADES`;
+    const n = rows.length;
+    const pnl = rows.reduce((a,x)=>a+x.net_pnl,0);
+    const fees = rows.reduce((a,x)=>a+x.fees_paid,0);
+    const wins = rows.filter(x=>x.net_pnl>0).length;
+    const o = {tp:0,sl:0,scratch:0,breakeven:0};
+    for(const x of rows) if(o[x.outcome]!=null) o[x.outcome]++;
+    $("a_n").textContent = n;
+    const p=$("a_pnl"); p.textContent=fmt$(pnl); p.className="val "+(pnl>=0?"up":"dn");
+    $("a_exp").textContent = fmt$(pnl/n)+"/t";
+    $("a_wr").textContent = Math.round(100*wins/n)+"%";
+    $("a_fees").textContent = fmt$(fees);
+    const seg=(k,c,l)=>o[k]?`<div style="background:${c};flex:${o[k]}" title="${l}: ${o[k]}">${l} ${o[k]}</div>`:"";
+    $("obar").innerHTML = seg("tp","#059669","TP")+seg("sl","#dc2626","SL")+
+                          seg("scratch","#8b5cf6","SCR")+seg("breakeven","#d97706","BE");
+  }catch(e){
+    if(DB.active){ DB.active=false; $("antag").textContent="BOT DB UNREACHABLE — SIM FALLBACK"; }
+  }
+}
+pollBotDb(); setInterval(pollBotDb, 10000);
 
 /* ============================ HUD refresh ================================== */
 setInterval(()=>{

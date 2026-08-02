@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS trades (
     dist_from_vwap_ticks REAL NOT NULL,
     time_in_trade_s REAL NOT NULL,
     breakeven_amended INTEGER NOT NULL,
+    vol_at_entry_bps REAL NOT NULL DEFAULT 0,
     mode TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_trades_closed ON trades (closed_ts);
@@ -69,6 +70,11 @@ class TradeStore:
         self.mode = mode
         self.conn = sqlite3.connect(str(path))
         self.conn.executescript(SCHEMA)
+        # Migration for DBs created before vol_at_entry_bps existed.
+        try:
+            self.conn.execute("ALTER TABLE trades ADD COLUMN vol_at_entry_bps REAL NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # column already present
         self.conn.commit()
 
     def log_order(self, order: Order, ts: Optional[float] = None) -> None:
@@ -115,7 +121,8 @@ class TradeStore:
         self.conn.execute(
             "INSERT INTO trades (opened_ts, closed_ts, day, entry_price, exit_price, qty, outcome,"
             " gross_pnl, fees_paid, net_pnl, spread_at_entry_ticks, dist_from_vwap_ticks,"
-            " time_in_trade_s, breakeven_amended, mode) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " time_in_trade_s, breakeven_amended, vol_at_entry_bps, mode)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 tr.opened_ts,
                 tr.closed_ts,
@@ -131,10 +138,29 @@ class TradeStore:
                 tr.dist_from_vwap_ticks,
                 tr.time_in_trade_s,
                 1 if tr.breakeven_amended else 0,
+                tr.vol_at_entry_bps,
                 self.mode,
             ),
         )
         self.conn.commit()
+
+    # -- queries used for risk-state rehydration on startup -----------------
+
+    def daily_net_pnl(self, day: str) -> float:
+        """Realized net PnL already booked for this UTC day (this mode)."""
+        row = self.conn.execute(
+            "SELECT COALESCE(SUM(net_pnl), 0) FROM trades WHERE day = ? AND mode = ?",
+            (day, self.mode),
+        ).fetchone()
+        return float(row[0] or 0.0)
+
+    def recent_outcomes(self, day: str, limit: int = 20) -> list:
+        """Most-recent-first outcomes for the day, for stop-streak rehydration."""
+        rows = self.conn.execute(
+            "SELECT outcome FROM trades WHERE day = ? AND mode = ? ORDER BY closed_ts DESC LIMIT ?",
+            (day, self.mode, limit),
+        ).fetchall()
+        return [r[0] for r in rows]
 
     def close(self) -> None:
         self.conn.close()

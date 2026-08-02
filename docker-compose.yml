@@ -1,0 +1,31 @@
+# Paper-trading soak run:      docker compose up -d --build
+# Follow logs:                  docker compose logs -f bot
+# Report:                       docker compose exec bot python -m tradify.report
+#
+# The daily-loss halt sentinel lives in /app (not a volume) on purpose: a
+# container recreate clears it, but the daily PnL itself is rehydrated from
+# the trades DB on startup, so the loss limit still holds across restarts.
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./config.yaml:/app/config.yaml:ro
+    environment:
+      # Credentials/alerts come from the host env or a .env file; all optional
+      # in paper mode.
+      - MEXC_API_KEY=${MEXC_API_KEY:-}
+      - MEXC_API_SECRET=${MEXC_API_SECRET:-}
+      - TRADIFY_TELEGRAM_TOKEN=${TRADIFY_TELEGRAM_TOKEN:-}
+      - TRADIFY_TELEGRAM_CHAT_ID=${TRADIFY_TELEGRAM_CHAT_ID:-}
+      - TRADIFY_DISCORD_WEBHOOK=${TRADIFY_DISCORD_WEBHOOK:-}
+      # Supabase mirror for the hosted dashboard (optional):
+      - SUPABASE_URL=${SUPABASE_URL:-}
+      - SUPABASE_SERVICE_KEY=${SUPABASE_SERVICE_KEY:-}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

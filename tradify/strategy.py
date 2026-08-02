@@ -21,6 +21,7 @@ interface, so the identical code runs in paper and live mode.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
@@ -46,6 +47,10 @@ class StrategyParams:
     min_target_ticks: int
     taker_fee: float
     taker_slippage_ticks: int = 1
+    # Exchange order constraints (from ccxt market metadata in live/paper):
+    qty_step: float = 1e-6      # lot size step for the base asset
+    min_qty: float = 0.0        # exchange minimum order amount
+    min_notional: float = 1.0   # exchange minimum order cost (quote units)
 
 
 @dataclass
@@ -65,6 +70,7 @@ class TradeRecord:
     dist_from_vwap_ticks: float
     time_in_trade_s: float
     breakeven_amended: bool
+    vol_at_entry_bps: float = 0.0
 
 
 @dataclass
@@ -88,6 +94,7 @@ class TradeCycle:
     opened_ts: float = 0.0
     spread_at_entry_ticks: float = 0.0
     dist_from_vwap_ticks: float = 0.0
+    vol_at_entry_bps: float = 0.0
 
 
 class Strategy:
@@ -152,8 +159,17 @@ class Strategy:
         if entry_price <= 0:
             return
 
+        # Size to notional, then snap DOWN to the exchange lot-size grid and
+        # verify the result still clears the venue's minimums.
         qty = self.risk.position_notional() / entry_price
-        qty = round(qty, 6)
+        qty = math.floor(qty / self.p.qty_step + 1e-9) * self.p.qty_step
+        qty = round(qty, 9)
+        if qty < self.p.min_qty or qty * entry_price < self.p.min_notional:
+            self._pause(
+                f"qty {qty} below exchange minimums (min_qty={self.p.min_qty}, "
+                f"min_notional={self.p.min_notional}) — raise position_notional_usd"
+            )
+            return
         target_distance = self.p.target_usd / qty
         if target_distance < self.p.min_target_ticks * tick:
             self._pause(
@@ -165,12 +181,14 @@ class Strategy:
         order = self.broker.place_limit_maker(Side.BUY, entry_price, qty, role="entry")
         if not order.is_active:
             return  # rejected (would cross) — retry next tick
+        order.created_ts = now  # strategy clock, so TTL works in replay too
         c = self.cycle
         c.entry_order = order
         c.quoted_fair_value = fv
         c.target_distance = target_distance
         c.spread_at_entry_ticks = self.market.spread_ticks() or 0.0
         c.dist_from_vwap_ticks = (fv - entry_price) / tick
+        c.vol_at_entry_bps = self.market.vol.value_bps() or 0.0
         c.state = TradeState.ORDER_PLACED
 
     # ---------------------------------------------------------- ORDER_PLACED
@@ -389,6 +407,7 @@ class Strategy:
             dist_from_vwap_ticks=c.dist_from_vwap_ticks,
             time_in_trade_s=now - c.opened_ts,
             breakeven_amended=c.breakeven_amended,
+            vol_at_entry_bps=c.vol_at_entry_bps,
         )
         c.state = TradeState.CLOSED
         log.info("trade closed: %s net %.4f USD (gross %.4f, fees %.4f)", outcome.value, net, gross, fees)
