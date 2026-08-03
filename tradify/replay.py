@@ -84,6 +84,7 @@ def replay(config_path: str, tape_path: str, db_path: str, append: bool) -> int:
         min_target_ticks=cfg.sizing.min_target_ticks,
         taker_fee=cfg.exchange.expected_taker_fee,
         taker_slippage_ticks=cfg.paper.taker_slippage_ticks,
+        direction=cfg.strategy.direction,
     )
     strategy = Strategy(params, market, LoggingBroker(broker, store), risk, on_trade_closed=store.log_trade)
 

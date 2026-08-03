@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS trades (
     time_in_trade_s REAL NOT NULL,
     breakeven_amended INTEGER NOT NULL,
     vol_at_entry_bps REAL NOT NULL DEFAULT 0,
+    direction TEXT NOT NULL DEFAULT 'long',
     mode TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_trades_closed ON trades (closed_ts);
@@ -70,11 +71,15 @@ class TradeStore:
         self.mode = mode
         self.conn = sqlite3.connect(str(path))
         self.conn.executescript(SCHEMA)
-        # Migration for DBs created before vol_at_entry_bps existed.
-        try:
-            self.conn.execute("ALTER TABLE trades ADD COLUMN vol_at_entry_bps REAL NOT NULL DEFAULT 0")
-        except sqlite3.OperationalError:
-            pass  # column already present
+        # Migrations for DBs created before these columns existed.
+        for ddl in (
+            "ALTER TABLE trades ADD COLUMN vol_at_entry_bps REAL NOT NULL DEFAULT 0",
+            "ALTER TABLE trades ADD COLUMN direction TEXT NOT NULL DEFAULT 'long'",
+        ):
+            try:
+                self.conn.execute(ddl)
+            except sqlite3.OperationalError:
+                pass  # column already present
         self.conn.commit()
 
     def log_order(self, order: Order, ts: Optional[float] = None) -> None:
@@ -121,8 +126,8 @@ class TradeStore:
         self.conn.execute(
             "INSERT INTO trades (opened_ts, closed_ts, day, entry_price, exit_price, qty, outcome,"
             " gross_pnl, fees_paid, net_pnl, spread_at_entry_ticks, dist_from_vwap_ticks,"
-            " time_in_trade_s, breakeven_amended, vol_at_entry_bps, mode)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " time_in_trade_s, breakeven_amended, vol_at_entry_bps, direction, mode)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 tr.opened_ts,
                 tr.closed_ts,
@@ -139,6 +144,7 @@ class TradeStore:
                 tr.time_in_trade_s,
                 1 if tr.breakeven_amended else 0,
                 tr.vol_at_entry_bps,
+                tr.direction,
                 self.mode,
             ),
         )

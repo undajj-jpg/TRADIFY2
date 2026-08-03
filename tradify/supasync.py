@@ -62,6 +62,7 @@ class SupabaseSync:
             "time_in_trade_s": tr.time_in_trade_s,
             "breakeven_amended": tr.breakeven_amended,
             "vol_at_entry_bps": tr.vol_at_entry_bps,
+            "direction": tr.direction,
             "mode": self.mode,
         }
         try:

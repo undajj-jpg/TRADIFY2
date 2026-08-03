@@ -169,7 +169,7 @@ def expectancy_by_conditions(db_path: str | Path, mode: Optional[str] = None) ->
     """
     conn = _connect(db_path)
     try:
-        q = "SELECT spread_at_entry_ticks, vol_at_entry_bps, net_pnl FROM trades"
+        q = "SELECT spread_at_entry_ticks, vol_at_entry_bps, direction, net_pnl FROM trades"
         params: List = []
         if mode:
             q += " WHERE mode = ?"
@@ -195,6 +195,18 @@ def expectancy_by_conditions(db_path: str | Path, mode: Optional[str] = None) ->
                 "expectancy_usd": sum(pnls) / len(pnls),
                 "total_net_pnl": sum(pnls),
             })
+    # Direction split — the "which side actually works?" table.
+    for direction in ("long", "short"):
+        pnls = [r["net_pnl"] for r in rows if r["direction"] == direction]
+        if not pnls:
+            continue
+        out.append({
+            "dimension": "direction",
+            "bucket": direction,
+            "n": len(pnls),
+            "expectancy_usd": sum(pnls) / len(pnls),
+            "total_net_pnl": sum(pnls),
+        })
     return out
 
 
@@ -247,7 +259,7 @@ def format_report(db_path: str | Path, day: Optional[str] = None, last_n: int = 
     if buckets:
         lines.append("-" * 72)
         lines.append("Expectancy by conditions at entry (all trades, <20 n = noise):")
-        for dim in ("spread_ticks", "vol_bps"):
+        for dim in ("direction", "spread_ticks", "vol_bps"):
             rows = [b for b in buckets if b["dimension"] == dim]
             if rows:
                 lines.append(f"  {dim}:")

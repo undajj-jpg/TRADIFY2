@@ -18,11 +18,21 @@ analytics are **net** PnL.
 ## How it works
 
 - **Fair value** = rolling 45s VWAP of public trades.
-- **Entry**: post-only limit buy `entry_offset_ticks` (default 2) below fair
-  value. Cancel/replace when fair value drifts > 1 tick.
-- **On fill**: immediately place a post-only TP sell at
-  `entry + target_usd / qty` and arm a stop at
-  `entry − 1.5 × target distance`.
+- **Entry**: two-sided post-only quoting (`strategy.direction: both`, the
+  default): a limit buy `entry_offset_ticks` (default 2) below fair value AND
+  a limit sell the same distance above it. The first fill wins and the
+  sibling quote is cancelled instantly — still max one position. Set
+  `direction: long` or `short` to quote one side only. Cancel/replace when
+  fair value drifts > 1 tick.
+- **On fill**: immediately place the post-only TP at
+  `entry ± target_usd / qty` (sell above for longs, buy below for shorts)
+  and arm a stop at `1.5 × target distance` on the adverse side.
+- **Live shorts are spot inventory sells** — no margin, no futures (the MEXC
+  futures fee schedule and API restrictions kill this strategy). The engine
+  checks the free BTC balance at startup: with less than one position's
+  worth, it logs a warning and runs long-only. Paper mode simulates both
+  sides freely, and the analytics report expectancy per direction so the
+  data decides which side earns its keep.
 - **Breakeven amend**: at ≥ 50% of target unrealized, the stop moves to
   breakeven (entry price). Note that a breakeven scratch is *not* free: the
   exit is a taker order, so it costs `0.05% × notional` (~$1.25 at $2,500)
@@ -36,8 +46,9 @@ analytics are **net** PnL.
   the bot cancels + flattens when 1-minute realized volatility leaves the
   configured `[min_bps, max_bps]` band.
 - **Stop-loss**: bot-managed. MEXC spot has no reliable native stop-market
-  via API, so the bot watches the book and fires a market sell when the bid
-  trades at/through the stop. That is the strategy's **only taker order**.
+  via API, so the bot watches the book and fires a market exit (sell for
+  longs, buy-back for shorts) when the exit-side quote trades at/through the
+  stop. That is the strategy's **only taker order**.
 
 ### State machine (one trade at a time)
 

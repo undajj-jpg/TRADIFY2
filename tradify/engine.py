@@ -92,6 +92,8 @@ class Engine:
         self.alerts = Alerter()
         self.supasync = SupabaseSync(mode=self.mode)
         self._day = time.strftime("%Y-%m-%d", time.gmtime())
+        # May be downgraded to "long" by live reconciliation (no inventory).
+        self._direction = cfg.strategy.direction
 
     # ----------------------------------------------------------------- setup
 
@@ -200,6 +202,7 @@ class Engine:
             qty_step=qty_step,
             min_qty=min_qty,
             min_notional=min_notional,
+            direction=self._direction,
         )
         self.strategy = Strategy(
             params, self.market, LoggingBroker(broker, self.store), risk,
@@ -244,15 +247,31 @@ class Engine:
             raise BrokerError(f"startup reconciliation: cannot fetch balance/ticker: {exc}") from exc
         if last <= 0:
             raise BrokerError("startup reconciliation: no last price for dust threshold")
-        dust = 0.1 * self.cfg.sizing.position_notional_usd / last  # 10% of one position
-        if free_base > dust and os.environ.get(IGNORE_BALANCE_ENV) != "YES":
+
+        one_position = self.cfg.sizing.position_notional_usd / last
+        if self._direction in ("short", "both"):
+            # Spot shorts sell from inventory: the base balance is the
+            # inventory, not an orphan. Without enough of it, run long-only.
+            if free_base + 1e-12 < one_position:
+                log.warning(
+                    "shorts requested but free %s balance %.6f < one position (%.6f) — "
+                    "running LONG-ONLY. Fund the account with %s to enable shorts.",
+                    base, free_base, one_position, base,
+                )
+                self._direction = "long"
+            else:
+                log.info(
+                    "short inventory OK: %.6f %s free (>= %.6f per position)",
+                    free_base, base, one_position,
+                )
+        elif free_base > 0.1 * one_position and os.environ.get(IGNORE_BALANCE_ENV) != "YES":
             raise BrokerError(
                 f"startup reconciliation: {free_base:.6f} {base} free in the account "
-                f"(> dust threshold {dust:.6f}). This may be an orphaned position from a "
-                f"previous run. Sell or move it manually, or set {IGNORE_BALANCE_ENV}=YES "
-                "if this balance is intentionally held outside the bot."
+                f"(> dust threshold {0.1 * one_position:.6f}). This may be an orphaned "
+                f"position from a previous run. Sell or move it manually, or set "
+                f"{IGNORE_BALANCE_ENV}=YES if this balance is intentionally held outside the bot."
             )
-        log.info("reconciliation clean: no stray orders, free %s balance %.8f", base, free_base)
+        log.info("reconciliation done: no stray orders, free %s balance %.8f", base, free_base)
 
     def _on_trade_closed(self, record: TradeRecord) -> None:
         self.store.log_trade(record)

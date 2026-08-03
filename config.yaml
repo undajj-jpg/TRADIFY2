@@ -27,8 +27,14 @@ sizing:
   min_target_ticks: 2       # refuse to quote if target distance < this many ticks
 
 strategy:
+  # Which side(s) of fair value to quote: long | short | both.
+  # "both" rests a post-only bid below VWAP AND ask above it; the first fill
+  # wins and the sibling is cancelled (still max 1 position). NOTE: live
+  # shorts are SPOT sells from inventory — the engine downgrades to long-only
+  # at startup if the account holds less than one position of BTC.
+  direction: both
   vwap_window_s: 45.0       # rolling VWAP used as fair value
-  entry_offset_ticks: 2     # post-only buy this many ticks below fair value
+  entry_offset_ticks: 2     # post-only entries this many ticks from fair value
   requote_threshold_ticks: 1.0  # cancel/replace when fair value moves more than this
   target_usd: 0.75          # gross $ target per trade (maker TP => net == gross)
   stop_multiple: 1.5        # stop distance = stop_multiple * target distance

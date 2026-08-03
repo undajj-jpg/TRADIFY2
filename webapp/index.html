@@ -236,7 +236,7 @@ a{color:var(--cy-dim)}
         <div class="legend">
           <span><span class="k" style="background:#67e8f9"></span>PRICE</span>
           <span><span class="k" style="background:#d97706"></span>VWAP 45s</span>
-          <span style="color:#9db8c4">▲ BUY&nbsp;&nbsp;▼ EXIT</span>
+          <span style="color:#9db8c4">▲ LONG&nbsp;&nbsp;▼ SHORT&nbsp;·&nbsp;EXITS LABELED</span>
         </div>
         <canvas id="chart"></canvas>
         <div id="tip"></div>
@@ -348,7 +348,7 @@ const nowT = () => new Date().toISOString().substr(11,8);
 
 /* ============================ boot sequence ================================ */
 const BOOT = [
-  "TRADIFY MK-II COMMAND DECK v2.4",
+  "TRADIFY MK-II COMMAND DECK v2.5",
   "> memory integrity ................ <ok>OK</ok>",
   "> render pipeline ................. <ok>OK</ok>",
   "> strategy core: mean-reversion ... <ok>LOADED</ok>",
@@ -358,6 +358,7 @@ const BOOT = [
   "> lifetime trade history .......... <ok>PERSISTENT</ok>",
   "> tradingview overlay ............. <ok>LINKED</ok>",
   "> signal engine ................... <ok>ONLINE</ok>",
+  "> bilateral quoting (long+short) .. <ok>ARMED</ok>",
   "> establishing market uplink ......",
   "ALL SYSTEMS NOMINAL. <dim>Good hunting.</dim>",
 ];
@@ -500,10 +501,11 @@ connect();
 setInterval(()=>{ if(Date.now()-M.lastMsg>12000 && M.lastMsg>0){ setConn("off","FEED SILENT"); } },4000);
 
 /* ============================ paper simulation ============================= */
-/* Mirrors tradify/strategy.py: post-only entry below VWAP, trade-through
-   fills, maker TP, taker stop w/ fee+slippage, breakeven amend, requote. */
+/* Mirrors tradify/strategy.py: TWO-SIDED post-only quoting (bid below VWAP,
+   ask above it), first trade-through fill wins and cancels the sibling,
+   mirrored TP/stop/breakeven for longs and shorts, taker stop w/ fee. */
 const Sim = {
-  state:"IDLE", entryPx:null, entryT:0, quotedFv:null, orderPx:null, orderT:0,
+  state:"IDLE", dir:0, entryPx:null, quotedFv:null, longPx:null, shortPx:null, orderT:0,
   qty:0, tpPx:null, stopPx:null, targetDist:0, beAmended:false,
   n:0, pnl:0, fees:0, wins:0, outcomes:{tp:0,sl:0,scratch:0,breakeven:0},
   setState(s){ this.state=s;
@@ -520,62 +522,75 @@ const Sim = {
     const t=Date.now(); const fv=vwap();
     if(this.state==="IDLE"){
       if(!this.filtersOk()) return;
-      const px=Math.floor((fv-CFG.offsetTicks*CFG.tick)/CFG.tick)*CFG.tick;
-      if(M.ask && px>=M.ask) return; // post-only would cross
-      this.orderPx=px; this.orderT=t; this.quotedFv=fv;
-      this.qty=CFG.notional/px; this.targetDist=CFG.targetUsd/this.qty;
+      let lp=Math.floor((fv-CFG.offsetTicks*CFG.tick)/CFG.tick)*CFG.tick;
+      let sp=Math.ceil((fv+CFG.offsetTicks*CFG.tick)/CFG.tick)*CFG.tick;
+      if(M.ask && lp>=M.ask) lp=null;   // post-only would cross
+      if(M.bid && sp<=M.bid) sp=null;
+      if(lp==null && sp==null) return;
+      this.longPx=lp; this.shortPx=sp; this.orderT=t; this.quotedFv=fv;
       this.setState("ORDER_PLACED");
-      $("working").textContent=`BID ${fmtP(px)} (post-only)`;
-      tlog(`quote: post-only buy @ ${fmtP(px)} — ${(fv-px).toFixed(2)} below VWAP`);
+      $("working").textContent=`${lp?"BID "+fmtP(lp):""}${lp&&sp?" · ":""}${sp?"ASK "+fmtP(sp):""}`;
+      tlog(`quote 2-way: ${lp?"buy "+fmtP(lp):""}${lp&&sp?" / ":""}${sp?"sell "+fmtP(sp):""} (VWAP ${fmtP(fv)})`);
     } else if(this.state==="ORDER_PLACED"){
       if(!this.filtersOk()){ this.cancel("filters"); return; }
       if(t-this.orderT>CFG.entryTtl){ this.cancel("TTL 30s"); return; }
       if(fv && Math.abs(fv-this.quotedFv)>CFG.requoteTicks*CFG.tick){ this.cancel("requote"); return; }
     } else if(this.state==="MANAGING"){
-      const v=volBps();
-      if(v!=null && (v<CFG.volLo||v>CFG.volHi)){ this.exitTaker(M.bid??M.last,"scratch","vol band exit"); return; }
-      if(!this.beAmended && M.bid && (M.bid-this.entryPx)*this.qty>=CFG.beFrac*CFG.targetUsd){
+      const v=volBps(); const d=this.dir;
+      const q=d>0?M.bid:M.ask;   // the quote we would exit against
+      if(v!=null && (v<CFG.volLo||v>CFG.volHi)){ this.exitTaker(q??M.last,"scratch","vol band exit"); return; }
+      if(!this.beAmended && q && d*(q-this.entryPx)*this.qty>=CFG.beFrac*CFG.targetUsd){
         this.beAmended=true; this.stopPx=this.entryPx;
         tlog(`stop amended → breakeven ${fmtP(this.stopPx)}`,"wr");
       }
-      if(M.bid && M.bid<=this.stopPx){
-        this.exitTaker(M.bid, this.beAmended?"breakeven":"sl",
+      if(q && (d>0 ? q<=this.stopPx : q>=this.stopPx)){
+        this.exitTaker(q, this.beAmended?"breakeven":"sl",
           this.beAmended?"breakeven stop":"STOP-LOSS");
       }
     }
   },
   onTrade(p,v,t){
-    if(this.state==="ORDER_PLACED" && p<this.orderPx){        // trade-through
-      this.entryPx=this.orderPx; this.entryT=Date.now();
-      this.tpPx=Math.ceil((this.entryPx+this.targetDist)/CFG.tick)*CFG.tick;
-      this.stopPx=Math.floor((this.entryPx-CFG.stopMult*this.targetDist)/CFG.tick)*CFG.tick;
-      this.beAmended=false; this.setState("MANAGING");
-      M.signals.push({t:Date.now(), p:this.entryPx, type:"buy"});
-      $("working").textContent=`TP ${fmtP(this.tpPx)} / STOP ${fmtP(this.stopPx)}`;
-      $("pos").textContent=`LONG ${this.qty.toFixed(5)} @ ${fmtP(this.entryPx)}`;
-      tlog(`FILLED ${this.qty.toFixed(5)} @ ${fmtP(this.entryPx)} → TP ${fmtP(this.tpPx)} · STOP ${fmtP(this.stopPx)}`,"ok");
-    } else if(this.state==="MANAGING" && p>this.tpPx){        // maker TP fill
-      this.close(this.tpPx, 0, "tp", `TP FILLED @ ${fmtP(this.tpPx)} (maker, 0 fee)`);
+    if(this.state==="ORDER_PLACED"){
+      if(this.longPx!=null && p<this.longPx) this.fill(1, this.longPx);       // trade-through bid
+      else if(this.shortPx!=null && p>this.shortPx) this.fill(-1, this.shortPx); // trade-through ask
+    } else if(this.state==="MANAGING"){
+      if(this.dir>0 ? p>this.tpPx : p<this.tpPx)   // maker TP fill
+        this.close(this.tpPx, 0, "tp", `TP FILLED @ ${fmtP(this.tpPx)} (maker, 0 fee)`);
     }
   },
+  fill(d, px){
+    this.dir=d; this.entryPx=px; this.qty=CFG.notional/px; this.targetDist=CFG.targetUsd/this.qty;
+    this.tpPx = d>0 ? Math.ceil((px+this.targetDist)/CFG.tick)*CFG.tick
+                    : Math.floor((px-this.targetDist)/CFG.tick)*CFG.tick;
+    this.stopPx = d>0 ? Math.floor((px-CFG.stopMult*this.targetDist)/CFG.tick)*CFG.tick
+                      : Math.ceil((px+CFG.stopMult*this.targetDist)/CFG.tick)*CFG.tick;
+    this.beAmended=false; this.longPx=null; this.shortPx=null;
+    this.setState("MANAGING");
+    M.signals.push({t:Date.now(), p:px, type:"entry", dir:d});
+    const lbl=d>0?"LONG":"SHORT";
+    $("working").textContent=`TP ${fmtP(this.tpPx)} / STOP ${fmtP(this.stopPx)}`;
+    $("pos").textContent=`${lbl} ${this.qty.toFixed(5)} @ ${fmtP(px)}`;
+    tlog(`FILLED ${lbl} ${this.qty.toFixed(5)} @ ${fmtP(px)} → TP ${fmtP(this.tpPx)} · STOP ${fmtP(this.stopPx)}`,"ok");
+  },
   exitTaker(px, outcome, why){
-    const exit=px-CFG.slipTicks*CFG.tick;
+    const exit=px-this.dir*CFG.slipTicks*CFG.tick;
     const fee=exit*this.qty*CFG.takerFee;
     this.close(exit, fee, outcome, `${why} — taker exit @ ${fmtP(exit)} (fee ${fmt$(fee)})`);
   },
   close(exitPx, fee, outcome, msg){
-    const gross=(exitPx-this.entryPx)*this.qty; const net=gross-fee;
+    const gross=this.dir*(exitPx-this.entryPx)*this.qty; const net=gross-fee;
     this.n++; this.pnl+=net; this.fees+=fee; if(net>0)this.wins++;
     this.outcomes[outcome]++;
-    M.signals.push({t:Date.now(), p:exitPx, type:"sell", outcome:outcome});
-    persistSim(); pushDeckTrade(this.entryPx, exitPx, this.qty, fee, outcome, net);
+    M.signals.push({t:Date.now(), p:exitPx, type:"exit", dir:this.dir, outcome:outcome});
+    persistSim(); pushDeckTrade(this.entryPx, exitPx, this.qty, fee, outcome, net,
+                                this.dir>0?"long":"short");
     tlog(msg+` · net ${fmt$(net)}`, net>=0?"ok":"er");
     this.setState("CLOSED"); this.reset();
     setTimeout(()=>this.setState("IDLE"),700);
     renderAnalytics();
   },
-  cancel(why){ tlog(`cancel entry (${why})`); this.reset(); this.setState("IDLE"); },
-  reset(){ this.orderPx=null; this.entryPx=null; this.tpPx=null; this.stopPx=null;
+  cancel(why){ tlog(`cancel quotes (${why})`); this.reset(); this.setState("IDLE"); },
+  reset(){ this.longPx=null; this.shortPx=null; this.entryPx=null; this.tpPx=null; this.stopPx=null; this.dir=0;
     $("working").textContent="—"; $("pos").textContent="FLAT"; },
 };
 setInterval(()=>Sim.tick(),250);
@@ -655,13 +670,13 @@ function persistSim(){
   try{ localStorage.setItem(PERSIST_KEY, JSON.stringify(
     {n:Sim.n, pnl:Sim.pnl, fees:Sim.fees, wins:Sim.wins, outcomes:Sim.outcomes})); }catch(e){}
 }
-function pushDeckTrade(entryPx, exitPx, qty, fee, outcome, net){
+function pushDeckTrade(entryPx, exitPx, qty, fee, outcome, net, direction){
   fetch(`${DB.url}/rest/v1/tradify_deck_trades`,{method:"POST",
     headers:{apikey:DB.key, Authorization:`Bearer ${DB.key}`,
              "Content-Type":"application/json", Prefer:"return=minimal"},
     body:JSON.stringify({client_id:CLIENT_ID, closed_ts:Date.now()/1000,
       entry_price:entryPx, exit_price:exitPx, qty:qty, outcome:outcome,
-      net_pnl:net, fees_paid:fee})
+      net_pnl:net, fees_paid:fee, direction:direction||"long"})
   }).catch(()=>{});
 }
 // 1) Instant, synchronous restore from this browser — never blocked by network.
@@ -749,17 +764,22 @@ setInterval(()=>{
   const setSig=(txt,color,sub)=>{sigEl.textContent=txt;sigEl.style.color=color;
     sigEl.style.textShadow=`0 0 14px ${color}55`;sigSub.textContent=sub;};
   if(Sim.state==="MANAGING")
-    setSig("HOLD","#fbbf24",`long → TP ${fmtP(Sim.tpPx)} · stop ${fmtP(Sim.stopPx)}`);
+    Sim.dir>0
+      ? setSig("LONG","#34d399",`TP ${fmtP(Sim.tpPx)} · stop ${fmtP(Sim.stopPx)}`)
+      : setSig("SHORT","#f87171",`TP ${fmtP(Sim.tpPx)} · stop ${fmtP(Sim.stopPx)}`);
   else if(Sim.state==="ORDER_PLACED")
-    setSig("BUY BID","#67e8f9",`post-only working @ ${fmtP(Sim.orderPx)}`);
+    setSig("2-WAY","#67e8f9",
+      `${Sim.longPx?"bid "+fmtP(Sim.longPx):""}${Sim.longPx&&Sim.shortPx?" · ":""}${Sim.shortPx?"ask "+fmtP(Sim.shortPx):""}`);
   else if(v==null)
     setSig("WARMING","#5c7684","vol estimator needs a few more samples");
   else if(!q)
     setSig("STANDBY","#5c7684","filters not passing — no edge, no quote");
   else if(fv&&M.last&&M.last<=fv-CFG.offsetTicks*CFG.tick)
-    setSig("BUY ZONE","#34d399",`price ≤ VWAP − ${CFG.offsetTicks} ticks`);
+    setSig("LONG ZONE","#34d399",`price ≤ VWAP − ${CFG.offsetTicks} ticks`);
+  else if(fv&&M.last&&M.last>=fv+CFG.offsetTicks*CFG.tick)
+    setSig("SHORT ZONE","#f87171",`price ≥ VWAP + ${CFG.offsetTicks} ticks`);
   else
-    setSig("SCANNING","#9db8c4","waiting for a dip below fair value");
+    setSig("SCANNING","#9db8c4","price near fair value — both sides armed");
 },500);
 
 /* ============================ price chart ================================== */
@@ -812,27 +832,28 @@ function drawChart(){
       ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(W-padR,y);ctx.stroke();ctx.setLineDash([]);
       ctx.fillStyle=c;ctx.fillText(l,padL+4,y-4);};
     lvl(Sim.tpPx,"#34d399","TP");lvl(Sim.entryPx,"#9db8c4","ENTRY");lvl(Sim.stopPx,"#f87171","STOP");
-  } else if(Sim.state==="ORDER_PLACED" && Sim.orderPx){
-    const y=Y(Sim.orderPx);ctx.setLineDash([2,4]);ctx.strokeStyle="#67e8f9";
-    ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(W-padR,y);ctx.stroke();ctx.setLineDash([]);
-    ctx.fillStyle="#67e8f9";ctx.fillText("BID",padL+4,y-4);
+  } else if(Sim.state==="ORDER_PLACED"){
+    const q=(p,c,l)=>{if(p==null)return;const y=Y(p);
+      ctx.setLineDash([2,4]);ctx.strokeStyle=c;ctx.lineWidth=1;
+      ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(W-padR,y);ctx.stroke();ctx.setLineDash([]);
+      ctx.fillStyle=c;ctx.fillText(l,padL+4,y-4);};
+    q(Sim.longPx,"#67e8f9","BID");q(Sim.shortPx,"#f87171","ASK");
   }
-  // buy/sell signal markers (sim executions)
+  // long/short signal markers (sim executions). Triangle points the way the
+  // order traded: ▲ under buys (long entry, short cover), ▼ over sells.
   for(const s of M.signals){
     if(s.t<t0) continue;
     const sx=X(s.t), sy=Y(s.p);
-    ctx.beginPath();
-    if(s.type==="buy"){
-      ctx.fillStyle="#34d399";
-      ctx.moveTo(sx,sy+6);ctx.lineTo(sx-5,sy+15);ctx.lineTo(sx+5,sy+15);
-      ctx.closePath();ctx.fill();
-      ctx.fillText("BUY",sx+7,sy+15);
-    } else {
-      ctx.fillStyle=s.outcome==="tp"?"#34d399":(s.outcome==="sl"?"#f87171":"#fbbf24");
-      ctx.moveTo(sx,sy-6);ctx.lineTo(sx-5,sy-15);ctx.lineTo(sx+5,sy-15);
-      ctx.closePath();ctx.fill();
-      ctx.fillText((s.outcome||"exit").toUpperCase(),sx+7,sy-9);
-    }
+    const isBuy = s.type==="entry" ? s.dir>0 : s.dir<0;
+    const color = s.type==="entry" ? (s.dir>0?"#34d399":"#f87171")
+                : (s.outcome==="tp"?"#34d399":(s.outcome==="sl"?"#f87171":"#fbbf24"));
+    const lbl = s.type==="entry" ? (s.dir>0?"LONG":"SHORT")
+              : (s.outcome||"exit").toUpperCase();
+    ctx.fillStyle=color; ctx.beginPath();
+    if(isBuy){ ctx.moveTo(sx,sy+6);ctx.lineTo(sx-5,sy+15);ctx.lineTo(sx+5,sy+15); }
+    else     { ctx.moveTo(sx,sy-6);ctx.lineTo(sx-5,sy-15);ctx.lineTo(sx+5,sy-15); }
+    ctx.closePath();ctx.fill();
+    ctx.fillText(lbl, sx+7, isBuy? sy+15 : sy-9);
   }
   // last-price marker + direct label
   const lastPt=S[S.length-1];

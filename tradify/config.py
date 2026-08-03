@@ -45,6 +45,7 @@ class StrategyConfig:
     breakeven_covers_fees: bool
     entry_order_ttl_s: float
     max_spread_ticks: float
+    direction: str = "both"  # "long" | "short" | "both"
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,12 @@ def _positive(value: float, path: str) -> float:
     return float(value)
 
 
+def _one_of(value: str, allowed: tuple, path: str) -> str:
+    if value not in allowed:
+        raise ConfigError(f"{path} must be one of {allowed}, got {value!r}")
+    return value
+
+
 def load_config(path: str | Path = "config.yaml") -> Config:
     path = Path(path)
     if not path.exists():
@@ -154,6 +161,7 @@ def load_config(path: str | Path = "config.yaml") -> Config:
             breakeven_covers_fees=bool(st.get("breakeven_covers_fees", True)),
             entry_order_ttl_s=_positive(st.get("entry_order_ttl_s", 30.0), "strategy.entry_order_ttl_s"),
             max_spread_ticks=_positive(_require(st, "max_spread_ticks", "strategy"), "strategy.max_spread_ticks"),
+            direction=_one_of(str(st.get("direction", "both")).lower(), ("long", "short", "both"), "strategy.direction"),
         ),
         volatility=VolatilityConfig(
             sample_interval_s=_positive(vol.get("sample_interval_s", 1.0), "volatility.sample_interval_s"),
