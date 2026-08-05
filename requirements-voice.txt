@@ -1,0 +1,6 @@
+# Dependencias del agente de ventas de voz (voiceagent/)
+fastapi>=0.110
+uvicorn[standard]>=0.29
+websockets>=12.0
+httpx>=0.27
+anthropic>=0.40

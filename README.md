@@ -294,8 +294,17 @@ tradify/
   alerts.py      # Telegram/Discord halt + daily-summary alerts
   supasync.py    # optional Supabase mirror for the hosted dashboard
 webapp/          # JARVIS-style command deck (deployed on Vercel)
+voiceagent/      # AI voice sales agent (Twilio + Deepgram + Claude + ElevenLabs)
 tests/           # pytest suite (fill simulation, state machine, risk, analytics)
 ```
+
+## Voice sales agent
+
+`voiceagent/` is a standalone module (unrelated to trading): an AI sales agent
+that talks on real phone calls with a natural female Spanish voice, plus a web
+portal to configure her persona, services, prices, objection handling and voice,
+test her via chat, launch outbound calls and read transcripts. See
+[voiceagent/README.md](voiceagent/README.md) for setup.
 
 ## Tests
 

@@ -22,4 +22,4 @@ jobs:
       - name: Run tests
         run: pytest -q
       - name: Compile check
-        run: python -m compileall -q tradify
+        run: python -m compileall -q tradify voiceagent

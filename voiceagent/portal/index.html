@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Portal · Agente de Ventas de Voz</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#161b23; --panel2:#1d2430; --border:#2a3342;
+    --text:#e8ecf3; --muted:#8b95a7; --accent:#e879a0; --accent2:#c05680;
+    --ok:#4ade80; --bad:#f87171; --radius:12px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font-family:'Segoe UI',system-ui,-apple-system,sans-serif;line-height:1.5}
+  header{padding:22px 28px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  header h1{font-size:1.25rem;font-weight:600}
+  header .sub{color:var(--muted);font-size:.85rem}
+  #statusChips{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap}
+  .chip{font-size:.72rem;padding:4px 10px;border-radius:99px;border:1px solid var(--border);color:var(--muted)}
+  .chip.on{border-color:var(--ok);color:var(--ok)}
+  .chip.off{border-color:var(--bad);color:var(--bad)}
+  main{max-width:1060px;margin:0 auto;padding:24px 20px 80px;display:grid;gap:20px}
+  section{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:22px}
+  section h2{font-size:1rem;margin-bottom:4px;color:var(--accent)}
+  section p.hint{color:var(--muted);font-size:.82rem;margin-bottom:14px}
+  label{display:block;font-size:.8rem;color:var(--muted);margin:10px 0 4px}
+  input[type=text],input[type=number],textarea,select{
+    width:100%;background:var(--panel2);color:var(--text);border:1px solid var(--border);
+    border-radius:8px;padding:9px 11px;font-size:.9rem;font-family:inherit}
+  textarea{resize:vertical;min-height:64px}
+  input:focus,textarea:focus,select:focus{outline:none;border-color:var(--accent)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+  .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:0 16px}
+  @media(max-width:720px){.grid2,.grid3{grid-template-columns:1fr}}
+  button{background:var(--accent);color:#14060c;border:none;border-radius:8px;padding:9px 16px;
+    font-size:.88rem;font-weight:600;cursor:pointer;font-family:inherit}
+  button:hover{background:var(--accent2);color:#fff}
+  button.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+  button.small{padding:5px 10px;font-size:.78rem}
+  button.danger{background:transparent;color:var(--bad);border:1px solid var(--bad)}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .item{background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:12px;position:relative}
+  .item .del{position:absolute;top:10px;right:10px}
+  #saveBar{position:fixed;bottom:0;left:0;right:0;background:rgba(14,17,22,.95);border-top:1px solid var(--border);
+    padding:12px 28px;display:flex;gap:14px;align-items:center;backdrop-filter:blur(6px)}
+  #saveMsg{color:var(--ok);font-size:.85rem}
+  #chatBox{background:var(--panel2);border:1px solid var(--border);border-radius:10px;height:260px;
+    overflow-y:auto;padding:14px;margin-bottom:10px;font-size:.9rem}
+  .msg{margin-bottom:10px;max-width:85%}
+  .msg .who{font-size:.7rem;color:var(--muted)}
+  .msg.agent{margin-right:auto}
+  .msg.user{margin-left:auto;text-align:right}
+  .msg .bubble{display:inline-block;padding:8px 12px;border-radius:10px;background:#232c3b}
+  .msg.agent .bubble{background:#3a2230}
+  table{width:100%;border-collapse:collapse;font-size:.85rem}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border)}
+  th{color:var(--muted);font-weight:500;font-size:.75rem}
+  tr.clickable{cursor:pointer}
+  tr.clickable:hover{background:var(--panel2)}
+  #transcript{margin-top:14px;display:none}
+  .range-val{color:var(--accent);font-size:.8rem;margin-left:8px}
+  input[type=range]{width:100%;accent-color:var(--accent)}
+</style>
+</head>
+<body>
+<header>
+  <h1>🎙️ Agente de Ventas de Voz</h1>
+  <span class="sub">Configura a tu vendedora, pruébala y lanza llamadas</span>
+  <div id="statusChips"></div>
+</header>
+
+<main>
+  <!-- Personalidad -->
+  <section>
+    <h2>Personalidad</h2>
+    <p class="hint">Quién es tu agente y cómo suena al hablar.</p>
+    <div class="grid2">
+      <div><label>Nombre de la agente</label><input type="text" id="agent_name"></div>
+      <div><label>Empresa</label><input type="text" id="company"></div>
+      <div><label>Rol (ej. "asesora comercial")</label><input type="text" id="role_description"></div>
+      <div><label>Tono (ej. "cálido, cercano y seguro")</label><input type="text" id="tone"></div>
+    </div>
+    <label>Personalidad y estilo de venta</label>
+    <textarea id="extra_personality"></textarea>
+    <label>Saludo inicial (puedes usar {agent_name} y {company})</label>
+    <textarea id="greeting"></textarea>
+    <label>Objetivo de la llamada</label>
+    <textarea id="goal"></textarea>
+    <label>Información adicional del negocio (horarios, cobertura, garantías…)</label>
+    <textarea id="notes"></textarea>
+  </section>
+
+  <!-- Servicios -->
+  <section>
+    <h2>Servicios que vende</h2>
+    <p class="hint">La agente solo ofrecerá estos servicios y estos precios; nunca inventa cifras.</p>
+    <div id="servicesList"></div>
+    <button class="ghost small" onclick="addService()">+ Agregar servicio</button>
+  </section>
+
+  <!-- Objeciones -->
+  <section>
+    <h2>Manejo de objeciones</h2>
+    <p class="hint">Qué responde cuando el cliente pone un "pero".</p>
+    <div id="objectionsList"></div>
+    <button class="ghost small" onclick="addObjection()">+ Agregar objeción</button>
+  </section>
+
+  <!-- Voz -->
+  <section>
+    <h2>Voz</h2>
+    <p class="hint">Voz de ElevenLabs. Pulsa "Cargar voces" para elegir entre las de tu cuenta (elige una femenina en español para el resultado más natural).</p>
+    <div class="row" style="margin-bottom:8px">
+      <select id="voiceSelect" style="flex:1;min-width:220px"><option value="">— usa el campo manual —</option></select>
+      <button class="ghost small" onclick="loadVoices()">Cargar voces</button>
+      <button class="ghost small" id="previewBtn" onclick="previewVoice()" style="display:none">▶ Escuchar</button>
+    </div>
+    <div class="grid2">
+      <div><label>Voice ID (manual)</label><input type="text" id="voice_id"></div>
+      <div><label>Modelo TTS</label>
+        <select id="voice_model">
+          <option value="eleven_flash_v2_5">eleven_flash_v2_5 (rápido, recomendado)</option>
+          <option value="eleven_turbo_v2_5">eleven_turbo_v2_5</option>
+          <option value="eleven_multilingual_v2">eleven_multilingual_v2 (máxima calidad, más lento)</option>
+        </select>
+      </div>
+    </div>
+    <div class="grid3">
+      <div><label>Estabilidad <span class="range-val" id="stability_v"></span></label>
+        <input type="range" id="stability" min="0" max="1" step="0.05"></div>
+      <div><label>Similitud <span class="range-val" id="similarity_boost_v"></span></label>
+        <input type="range" id="similarity_boost" min="0" max="1" step="0.05"></div>
+      <div><label>Expresividad <span class="range-val" id="style_v"></span></label>
+        <input type="range" id="style" min="0" max="1" step="0.05"></div>
+    </div>
+  </section>
+
+  <!-- Cerebro -->
+  <section>
+    <h2>Cerebro (IA)</h2>
+    <div class="grid2">
+      <div><label>Modelo de Claude</label>
+        <select id="model">
+          <option value="claude-opus-5">claude-opus-5 (recomendado)</option>
+          <option value="claude-sonnet-5">claude-sonnet-5</option>
+          <option value="claude-haiku-4-5">claude-haiku-4-5 (más rápido y barato)</option>
+        </select>
+      </div>
+      <div><label>Esfuerzo de razonamiento</label>
+        <select id="effort">
+          <option value="low">low (menor latencia, recomendado para voz)</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <!-- Prueba de chat -->
+  <section>
+    <h2>Prueba por chat</h2>
+    <p class="hint">Habla por texto con la agente para afinar su personalidad antes de llamar. (Guarda los cambios primero.)</p>
+    <div id="chatBox"></div>
+    <div class="row">
+      <input type="text" id="chatInput" placeholder="Escribe como si fueras el cliente…" style="flex:1" onkeydown="if(event.key==='Enter')sendChat()">
+      <button onclick="sendChat()">Enviar</button>
+      <button class="ghost" onclick="resetChat()">Reiniciar</button>
+    </div>
+  </section>
+
+  <!-- Llamadas -->
+  <section>
+    <h2>Llamadas</h2>
+    <p class="hint">Lanza una llamada saliente o revisa el historial y las transcripciones.</p>
+    <div class="row" style="margin-bottom:14px">
+      <input type="text" id="callTo" placeholder="+5215512345678" style="flex:1;max-width:260px">
+      <button onclick="makeCall()">📞 Llamar ahora</button>
+      <button class="ghost" onclick="loadCalls()">↻ Actualizar historial</button>
+      <span id="callMsg" style="font-size:.85rem;color:var(--muted)"></span>
+    </div>
+    <table>
+      <thead><tr><th>Fecha</th><th>Dirección</th><th>Número</th><th>Estado</th></tr></thead>
+      <tbody id="callsBody"></tbody>
+    </table>
+    <div id="transcript">
+      <h2 style="margin-top:8px">Transcripción</h2>
+      <div id="transcriptBox" style="font-size:.88rem;margin-top:8px"></div>
+    </div>
+  </section>
+</main>
+
+<div id="saveBar">
+  <button onclick="saveConfig()">💾 Guardar configuración</button>
+  <span id="saveMsg"></span>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let TOKEN = localStorage.getItem('portal_token') || '';
+let chatHistory = [];
+let voicesCache = [];
+
+async function api(path, opts={}){
+  opts.headers = Object.assign({'Content-Type':'application/json'}, opts.headers||{});
+  if (TOKEN) opts.headers['X-Portal-Token'] = TOKEN;
+  const r = await fetch(path, opts);
+  if (r.status === 401){
+    TOKEN = prompt('Este portal está protegido. Introduce el token de acceso:') || '';
+    localStorage.setItem('portal_token', TOKEN);
+    if (TOKEN) return api(path, opts);
+    throw new Error('Sin token');
+  }
+  if (!r.ok){
+    let d = 'Error ' + r.status;
+    try { d = (await r.json()).detail || d; } catch(e){}
+    throw new Error(d);
+  }
+  return r.status === 204 ? null : r.json();
+}
+
+/* ---------- estado ---------- */
+async function loadStatus(){
+  try{
+    const s = await api('/api/status');
+    const names = {anthropic:'Claude', elevenlabs:'ElevenLabs', deepgram:'Deepgram', twilio:'Twilio', public_url:'URL pública'};
+    $('statusChips').innerHTML = Object.entries(names).map(([k,label]) =>
+      `<span class="chip ${s[k]?'on':'off'}">${s[k]?'✓':'✗'} ${label}</span>`).join('');
+  }catch(e){ console.warn(e); }
+}
+
+/* ---------- configuración ---------- */
+const SIMPLE_FIELDS = ['agent_name','company','role_description','tone','extra_personality','greeting','goal','notes','model','effort'];
+
+function serviceRow(s={name:'',price:'',description:''}){
+  const div = document.createElement('div');
+  div.className = 'item service';
+  div.innerHTML = `
+    <button class="danger small del" onclick="this.parentElement.remove()">✕</button>
+    <div class="grid2">
+      <div><label>Nombre</label><input type="text" class="s-name"></div>
+      <div><label>Precio (en palabras, ej. "noventa y nueve dólares al mes")</label><input type="text" class="s-price"></div>
+    </div>
+    <label>Descripción / beneficios</label><textarea class="s-desc"></textarea>`;
+  div.querySelector('.s-name').value = s.name||'';
+  div.querySelector('.s-price').value = s.price||'';
+  div.querySelector('.s-desc').value = s.description||'';
+  return div;
+}
+function objectionRow(o={objection:'',response:''}){
+  const div = document.createElement('div');
+  div.className = 'item objection';
+  div.innerHTML = `
+    <button class="danger small del" onclick="this.parentElement.remove()">✕</button>
+    <label>Cuando el cliente dice…</label><input type="text" class="o-obj">
+    <label>La agente responde…</label><textarea class="o-resp"></textarea>`;
+  div.querySelector('.o-obj').value = o.objection||'';
+  div.querySelector('.o-resp').value = o.response||'';
+  return div;
+}
+function addService(s){ $('servicesList').appendChild(serviceRow(s)); }
+function addObjection(o){ $('objectionsList').appendChild(objectionRow(o)); }
+
+const RANGES = ['stability','similarity_boost','style'];
+function syncRangeLabels(){
+  RANGES.forEach(r => $(r + '_v').textContent = $(r).value);
+}
+RANGES.forEach(r => { $(r).addEventListener('input', syncRangeLabels); });
+
+async function loadConfig(){
+  const c = await api('/api/config');
+  SIMPLE_FIELDS.forEach(f => { if ($(f)) $(f).value = c[f] ?? ''; });
+  $('servicesList').innerHTML = ''; (c.services||[]).forEach(addService);
+  $('objectionsList').innerHTML = ''; (c.objections||[]).forEach(addObjection);
+  const v = c.voice || {};
+  $('voice_id').value = v.voice_id || '';
+  $('voice_model').value = v.model_id || 'eleven_flash_v2_5';
+  $('stability').value = v.stability ?? 0.45;
+  $('similarity_boost').value = v.similarity_boost ?? 0.8;
+  $('style').value = v.style ?? 0.3;
+  syncRangeLabels();
+}
+
+function collectConfig(){
+  const cfg = {};
+  SIMPLE_FIELDS.forEach(f => cfg[f] = $(f).value);
+  cfg.services = [...document.querySelectorAll('.item.service')].map(d => ({
+    name: d.querySelector('.s-name').value,
+    price: d.querySelector('.s-price').value,
+    description: d.querySelector('.s-desc').value,
+  })).filter(s => s.name.trim());
+  cfg.objections = [...document.querySelectorAll('.item.objection')].map(d => ({
+    objection: d.querySelector('.o-obj').value,
+    response: d.querySelector('.o-resp').value,
+  })).filter(o => o.objection.trim());
+  const sel = $('voiceSelect').value;
+  cfg.voice = {
+    voice_id: sel || $('voice_id').value,
+    voice_name: sel ? $('voiceSelect').selectedOptions[0].textContent : '',
+    model_id: $('voice_model').value,
+    stability: parseFloat($('stability').value),
+    similarity_boost: parseFloat($('similarity_boost').value),
+    style: parseFloat($('style').value),
+    speed: 1.0,
+  };
+  return cfg;
+}
+
+async function saveConfig(){
+  try{
+    await api('/api/config', {method:'PUT', body: JSON.stringify(collectConfig())});
+    $('saveMsg').textContent = '✓ Guardado';
+    setTimeout(()=> $('saveMsg').textContent='', 2500);
+    loadConfig();
+  }catch(e){ alert('No se pudo guardar: ' + e.message); }
+}
+
+/* ---------- voces ---------- */
+async function loadVoices(){
+  try{
+    const data = await api('/api/voices');
+    voicesCache = data.voices || [];
+    const sel = $('voiceSelect');
+    sel.innerHTML = '<option value="">— usa el campo manual —</option>' +
+      voicesCache.map(v => {
+        const tags = Object.values(v.labels||{}).join(', ');
+        return `<option value="${v.voice_id}">${v.name}${tags ? ' · ' + tags : ''}</option>`;
+      }).join('');
+    const current = $('voice_id').value;
+    if (voicesCache.some(v => v.voice_id === current)) sel.value = current;
+    $('previewBtn').style.display = '';
+  }catch(e){ alert('No se pudieron cargar las voces: ' + e.message); }
+}
+$('voiceSelect') && $('voiceSelect').addEventListener('change', e => {
+  if (e.target.value) $('voice_id').value = e.target.value;
+});
+function previewVoice(){
+  const v = voicesCache.find(x => x.voice_id === ($('voiceSelect').value || $('voice_id').value));
+  if (v && v.preview_url) new Audio(v.preview_url).play();
+  else alert('Esta voz no tiene audio de muestra.');
+}
+
+/* ---------- chat de prueba ---------- */
+function pushMsg(role, text){
+  const div = document.createElement('div');
+  div.className = 'msg ' + (role === 'assistant' ? 'agent' : 'user');
+  div.innerHTML = `<div class="who">${role === 'assistant' ? 'Agente' : 'Tú'}</div><div class="bubble"></div>`;
+  div.querySelector('.bubble').textContent = text;
+  $('chatBox').appendChild(div);
+  $('chatBox').scrollTop = $('chatBox').scrollHeight;
+}
+async function sendChat(){
+  const text = $('chatInput').value.trim();
+  if (!text) return;
+  $('chatInput').value = '';
+  pushMsg('user', text);
+  try{
+    const r = await api('/api/test-chat', {method:'POST', body: JSON.stringify({message:text, history:chatHistory})});
+    chatHistory.push({role:'user', content:text}, {role:'assistant', content:r.reply});
+    pushMsg('assistant', r.reply);
+  }catch(e){ pushMsg('assistant', '⚠ ' + e.message); }
+}
+function resetChat(){ chatHistory = []; $('chatBox').innerHTML=''; }
+
+/* ---------- llamadas ---------- */
+async function makeCall(){
+  const to = $('callTo').value.trim();
+  if (!to) return alert('Escribe el número a llamar en formato +52…');
+  $('callMsg').textContent = 'Llamando…';
+  try{
+    const r = await api('/api/calls', {method:'POST', body: JSON.stringify({to})});
+    $('callMsg').textContent = '✓ Llamada iniciada (' + r.call_sid.slice(0,10) + '…)';
+    setTimeout(loadCalls, 2000);
+  }catch(e){ $('callMsg').textContent = '✗ ' + e.message; }
+}
+async function loadCalls(){
+  try{
+    const data = await api('/api/calls');
+    $('callsBody').innerHTML = (data.calls||[]).map(c => {
+      const d = new Date(c.started_at * 1000).toLocaleString('es');
+      const num = c.direction === 'saliente' ? c.to_number : c.from_number;
+      return `<tr class="clickable" onclick="loadTranscript('${c.call_sid}')">
+        <td>${d}</td><td>${c.direction}</td><td>${num || '—'}</td><td>${c.status}</td></tr>`;
+    }).join('') || '<tr><td colspan="4" style="color:var(--muted)">Sin llamadas todavía</td></tr>';
+  }catch(e){ console.warn(e); }
+}
+async function loadTranscript(sid){
+  try{
+    const data = await api('/api/calls/' + sid);
+    $('transcript').style.display = 'block';
+    $('transcriptBox').innerHTML = (data.transcript||[]).map(t =>
+      `<p style="margin-bottom:6px"><strong style="color:${t.role==='agente'?'var(--accent)':'var(--text)'}">${t.role}:</strong> <span></span></p>`
+    ).join('') || '<p style="color:var(--muted)">Sin transcripción para esta llamada.</p>';
+    const spans = $('transcriptBox').querySelectorAll('p span');
+    (data.transcript||[]).forEach((t,i) => spans[i].textContent = t.text);
+  }catch(e){ alert(e.message); }
+}
+
+/* ---------- init ---------- */
+loadStatus(); loadConfig(); loadCalls();
+</script>
+</body>
+</html>
